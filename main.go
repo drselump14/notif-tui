@@ -230,9 +230,15 @@ var (
 	dimStyle         = lipgloss.NewStyle().Foreground(lipgloss.Color("244"))
 	helpStyle        = lipgloss.NewStyle().Foreground(lipgloss.Color("244"))
 	errStyle         = lipgloss.NewStyle().Foreground(lipgloss.Color("196")).Bold(true)
-	appStyle         = lipgloss.NewStyle().Foreground(lipgloss.Color("#B3CB74"))
-	detailTitleStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#FAF9F5"))
 	panelBorderStyle = lipgloss.NewStyle().BorderStyle(lipgloss.NormalBorder()).BorderForeground(lipgloss.Color("#6D7891")).BorderLeft(true).PaddingLeft(1)
+)
+
+// Solid column colors: gray date, blue source, yellow detail. Green stays
+// reserved for the header and the selected-row bar.
+var (
+	dateStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("#A0A8B8"))
+	sourceStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("#7AA2F7")).Bold(true)
+	detailStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("#FFD080")).Bold(true)
 )
 
 type model struct {
@@ -523,7 +529,7 @@ func (m model) View() string {
 			if n.Read {
 				left.WriteString(readStyle.Render(truncate(line, leftWidth-4)))
 			} else {
-				left.WriteString(unreadStyle.Render(truncate(line, leftWidth-4)))
+				left.WriteString(coloredLine(n, leftWidth-4))
 			}
 		}
 		if i < end-1 {
@@ -534,11 +540,11 @@ func (m model) View() string {
 	var rb strings.Builder
 	if cursor >= 0 {
 		n := visible[cursor]
-		rb.WriteString(appStyle.Render(n.App))
+		rb.WriteString(sourceStyle.Render(n.App))
 		rb.WriteString("\n")
-		rb.WriteString(dimStyle.Render(n.Date.Local().Format("Mon Jan 02 2006 15:04:05")))
+		rb.WriteString(dateStyle.Render(n.Date.Local().Format("Mon Jan 02 2006 15:04:05")))
 		rb.WriteString("\n\n")
-		rb.WriteString(detailTitleStyle.Render(n.Title))
+		rb.WriteString(detailStyle.Render(n.Title))
 		rb.WriteString("\n")
 		if n.Subtitle != "" {
 			rb.WriteString(dimStyle.Render(n.Subtitle))
@@ -570,6 +576,31 @@ func compactLine(n notification) string {
 		line += " — " + n.Subtitle
 	}
 	return line
+}
+
+const (
+	dateColWidth   = 12 // "Jan 02 15:04"
+	sourceColWidth = 18
+)
+
+// coloredLine renders an unread row like compactLine, but with each column
+// (date, source, detail) in its own color. width is the total budget for the
+// row; the detail column gets whatever is left.
+func coloredLine(n notification, width int) string {
+	date := n.Date.Local().Format("Jan 02 15:04")
+	source := fmt.Sprintf("%-*s", sourceColWidth, truncate(n.App, sourceColWidth))
+	detail := n.Title
+	if n.Subtitle != "" {
+		detail += " — " + n.Subtitle
+	}
+	detailWidth := width - dateColWidth - 2 - sourceColWidth - 1
+	if detailWidth < 1 {
+		return unreadStyle.Render(truncate(compactLine(n), width))
+	}
+	detail = truncate(detail, detailWidth)
+	return dateStyle.Render(date) + "  " +
+		sourceStyle.Render(source) + " " +
+		detailStyle.Render(detail)
 }
 
 // padToHeight pins a rendered block to exactly n lines (padding with blanks
