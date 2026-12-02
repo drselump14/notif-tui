@@ -6,7 +6,6 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"os/user"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -36,11 +35,11 @@ type notification struct {
 }
 
 func dbPath() (string, error) {
-	u, err := user.Current()
+	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(u.HomeDir, "Library", "Group Containers", "group.com.apple.usernoted", "db2", "db"), nil
+	return filepath.Join(home, "Library", "Group Containers", "group.com.apple.usernoted", "db2", "db"), nil
 }
 
 // readStorePath is our own local overlay, never the Apple notification db:
@@ -224,13 +223,16 @@ func applyReadStatus(items []notification, readSet map[string]bool) {
 // ---- TUI ----
 
 var (
-	titleStyle    = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#393939")).Background(lipgloss.Color("#B3CB74")).Padding(0, 1)
-	selectedStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("#393939")).Background(lipgloss.Color("#B3CB74")).Bold(true)
-	unreadStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("#FFD080")).Bold(true)
-	readStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("#6D7891"))
-	dimStyle      = lipgloss.NewStyle().Foreground(lipgloss.Color("244"))
-	helpStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("244"))
-	errStyle      = lipgloss.NewStyle().Foreground(lipgloss.Color("196")).Bold(true)
+	titleStyle       = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#393939")).Background(lipgloss.Color("#B3CB74")).Padding(0, 1)
+	selectedStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("#393939")).Background(lipgloss.Color("#B3CB74")).Bold(true)
+	unreadStyle      = lipgloss.NewStyle().Foreground(lipgloss.Color("#FFD080")).Bold(true)
+	readStyle        = lipgloss.NewStyle().Foreground(lipgloss.Color("#6D7891"))
+	dimStyle         = lipgloss.NewStyle().Foreground(lipgloss.Color("244"))
+	helpStyle        = lipgloss.NewStyle().Foreground(lipgloss.Color("244"))
+	errStyle         = lipgloss.NewStyle().Foreground(lipgloss.Color("196")).Bold(true)
+	appStyle         = lipgloss.NewStyle().Foreground(lipgloss.Color("#B3CB74"))
+	detailTitleStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#FAF9F5"))
+	panelBorderStyle = lipgloss.NewStyle().BorderStyle(lipgloss.NormalBorder()).BorderForeground(lipgloss.Color("#6D7891")).BorderLeft(true).PaddingLeft(1)
 )
 
 type model struct {
@@ -490,91 +492,84 @@ func (m model) View() string {
 		contentHeight = 10
 	}
 
+	leftWidth := (m.width * 3) / 5
+	if leftWidth < 20 {
+		leftWidth = 20
+	}
+	rightWidth := m.width - leftWidth - 3
+	if rightWidth < 15 {
+		rightWidth = 15
+	}
+
 	cursor := m.cursor
 	if cursor >= len(visible) {
 		cursor = len(visible) - 1
 	}
 
-	// The selected row expands in place to show its full detail (instead of
-	// a separate side panel); everything else stays a single compact line.
-	expandedHeight := 1
-	if cursor >= 0 {
-		expandedHeight = expandedBlockHeight
+	start := 0
+	if cursor >= contentHeight {
+		start = cursor - contentHeight + 1
 	}
+	end := min(start+contentHeight, len(visible))
 
-	var start, end int
-	if cursor >= 0 {
-		lo, hi := cursor, cursor+1
-		used := expandedHeight
-		growDown := true
-		for used < contentHeight && (lo > 0 || hi < len(visible)) {
-			if growDown && hi < len(visible) {
-				hi++
-				used++
-			} else if lo > 0 {
-				lo--
-				used++
-			} else if hi < len(visible) {
-				hi++
-				used++
-			}
-			growDown = !growDown
-		}
-		start, end = lo, hi
-	}
-
+	var left strings.Builder
 	for i := start; i < end; i++ {
 		n := visible[i]
 		line := compactLine(n)
 		if i == cursor {
-			b.WriteString(selectedStyle.Render("▸ " + truncate(line, m.width-2)))
-			b.WriteString("\n")
-			b.WriteString(renderExpandedBody(n, m.width))
+			left.WriteString(selectedStyle.Render("▸ " + truncate(line, leftWidth-2)))
 		} else {
-			b.WriteString("  ")
+			left.WriteString("  ")
 			if n.Read {
-				b.WriteString(readStyle.Render(truncate(line, m.width-4)))
+				left.WriteString(readStyle.Render(truncate(line, leftWidth-4)))
 			} else {
-				b.WriteString(unreadStyle.Render(truncate(line, m.width-4)))
+				left.WriteString(unreadStyle.Render(truncate(line, leftWidth-4)))
 			}
-			b.WriteString("\n")
+		}
+		if i < end-1 {
+			left.WriteString("\n")
 		}
 	}
 
-	b.WriteString("\n")
+	var rb strings.Builder
+	if cursor >= 0 {
+		n := visible[cursor]
+		rb.WriteString(appStyle.Render(n.App))
+		rb.WriteString("\n")
+		rb.WriteString(dimStyle.Render(n.Date.Local().Format("Mon Jan 02 2006 15:04:05")))
+		rb.WriteString("\n\n")
+		rb.WriteString(detailTitleStyle.Render(n.Title))
+		rb.WriteString("\n")
+		if n.Subtitle != "" {
+			rb.WriteString(dimStyle.Render(n.Subtitle))
+			rb.WriteString("\n")
+		}
+		rb.WriteString("\n")
+		rb.WriteString(n.Body)
+	} else {
+		rb.WriteString(dimStyle.Render("No notification selected"))
+	}
+
+	// Wrap exactly once at rightWidth, then only add border/padding (no
+	// further Width()) — re-wrapping already-wrapped text can shift wide
+	// (CJK) characters onto an extra line, growing the frame by one row and
+	// desyncing bubbletea's incremental repaint, which was eating the header.
+	wrapped := lipgloss.NewStyle().Width(rightWidth).Render(rb.String())
+	rightPanel := panelBorderStyle.Render(padToHeight(wrapped, contentHeight))
+
+	b.WriteString(lipgloss.JoinHorizontal(lipgloss.Top, left.String(), rightPanel))
+	b.WriteString("\n\n")
 	b.WriteString(helpStyle.Render("↑/k/wheel up  ↓/j/wheel down  m/enter mark read  M mark all read  a show/hide read  r refresh  q quit"))
 	return b.String()
 }
 
-const bodyLines = 6
-const expandedBlockHeight = 1 + 1 + bodyLines // row + blank + body lines
-
-// compactLine is the single-line summary shown for every row, selected or
-// not — expanding a row only adds its body underneath, it never reformats
-// this line.
+// compactLine is the single-line summary shown for every row in the list.
 func compactLine(n notification) string {
 	line := fmt.Sprintf("%s  %-18s %s", n.Date.Local().Format("Jan 02 15:04"), truncate(n.App, 18), n.Title)
 	if n.Subtitle != "" {
 		line += " — " + n.Subtitle
 	}
 	return line
-}
-
-// renderExpandedBody renders the selected notification's body under its
-// (unchanged) compact row, padded/truncated to a fixed height so the
-// frame's total line count never changes — a variable height here
-// previously caused occasional frame overflow that desynced bubbletea's
-// redraw and ate the header.
-func renderExpandedBody(n notification, width int) string {
-	var s strings.Builder
-	s.WriteString("\n")
-	wrapped := lipgloss.NewStyle().Width(width - 2).Render(n.Body)
-	for _, line := range strings.Split(padToHeight(wrapped, bodyLines), "\n") {
-		s.WriteString("  ")
-		s.WriteString(line)
-		s.WriteString("\n")
-	}
-	return s.String()
 }
 
 // padToHeight pins a rendered block to exactly n lines (padding with blanks
