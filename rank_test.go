@@ -1,0 +1,67 @@
+package main
+
+import "testing"
+
+func TestFeatures(t *testing.T) {
+	for _, tc := range []struct {
+		title string
+		want  features
+	}{
+		{"⏳ mailsync — mailsync · tab: env · cwk", features{"x", "⏳", "⏳ mailsync"}},
+		{"Code 7855 · botoksgonzales — AliExpress", features{"x", "code", "code #"}},
+		{"File moved", features{"x", "file", "file moved"}},
+		{"Azan", features{"x", "", "azan"}},
+	} {
+		if got := featuresOf(notification{App: "x", Title: tc.title}); got != tc.want {
+			t.Errorf("%q: %+v, want %+v", tc.title, got, tc.want)
+		}
+	}
+}
+
+func TestRankLearns(t *testing.T) {
+	r := loadRanker(t.TempDir() + "/r.json")
+	n := func(id, app, title string) notification { return notification{UUID: id, App: app, Title: title} }
+
+	fresh := n("z", "hazel", "File moved")
+	if p, ev := r.Score(fresh); p != 0.5 || ev != 0 {
+		t.Fatalf("no votes: %v %d", p, ev)
+	}
+	// Two "file moved" voted down: a third scores low.
+	r.Rank(n("a", "hazel", "File moved"), rankLow)
+	r.Rank(n("b", "hazel", "File moved"), rankLow)
+	if p, _ := r.Score(fresh); p > scoreLow {
+		t.Errorf("after 2 downs: %v, want <= %v", p, scoreLow)
+	}
+	// The same app's failure, voted up, outranks the moves; a new failure
+	// learns from its own title over the app's downs.
+	r.Rank(n("c", "hazel", "Automator workflow failed"), rankHigh)
+	r.Rank(n("d", "hazel", "Automator workflow failed"), rankHigh)
+	fail, _ := r.Score(n("e", "hazel", "Automator workflow failed"))
+	move, _ := r.Score(fresh)
+	if fail <= 0.5 || fail <= move {
+		t.Errorf("failure %v should beat move %v and 0.5", fail, move)
+	}
+	// Downs on one sender of a relay app never make another low.
+	for _, id := range []string{"p1", "p2", "p3", "p4", "p5"} {
+		r.Rank(n(id, "relay", "⏳ session"), rankLow)
+	}
+	if p, _ := r.Score(n("q", "relay", "Sentry alert")); p <= scoreLow {
+		t.Errorf("unvoted sender on a downvoted app: %v, want > %v", p, scoreLow)
+	}
+	// Normal ranks pull toward the middle: a sender ranked normal twice
+	// sits between high and low.
+	r.Rank(n("m1", "hazel", "Rule ran"), rankNormal)
+	r.Rank(n("m2", "hazel", "Rule ran"), rankNormal)
+	if p, _ := r.Score(n("m3", "hazel", "Rule ran")); p <= scoreLow || p >= scoreHigh {
+		t.Errorf("normal-ranked sender: %v, want between", p)
+	}
+	// Same rank again takes it back.
+	r.Rank(n("a", "hazel", "File moved"), rankLow)
+	if r.MyRank(n("a", "", "")) != 0 {
+		t.Errorf("rank not undone")
+	}
+	// Votes survive a reload.
+	if r2 := loadRanker(r.path); len(r2.votes) != 10 {
+		t.Errorf("reloaded %d votes, want 10", len(r2.votes))
+	}
+}

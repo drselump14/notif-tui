@@ -253,19 +253,57 @@ type model struct {
 	err        error
 	watcher    *fsnotify.Watcher
 	lastReload time.Time
+	status     string
+
+	rank     *ranker
+	byTime   bool // s: newest first instead of by importance
+	confirmD bool // D asked once
+}
+
+// selected is the notification under the cursor.
+func (m *model) selected() (notification, bool) {
+	if v := m.visible(); m.cursor >= 0 && m.cursor < len(v) {
+		return v[m.cursor], true
+	}
+	return notification{}, false
+}
+
+// setRead marks one notification read or unread and saves the overlay,
+// keeping the cursor in range when a read one drops out of the list.
+func (m *model) setRead(uuid string, read bool) {
+	if read {
+		m.readSet[uuid] = true
+	} else {
+		delete(m.readSet, uuid)
+	}
+	for i := range m.items {
+		if m.items[i].UUID == uuid {
+			m.items[i].Read = read
+			break
+		}
+	}
+	saveReadSet(m.readSet)
+	if !m.showRead && read && m.cursor >= len(m.visible()) && m.cursor > 0 {
+		m.cursor--
+	}
 }
 
 // visible returns the items actually navigable/shown: everything when
 // showRead is on, otherwise unread-only (the default).
+// Unless byTime, the most important come first (ties stay newest first).
 func (m model) visible() []notification {
-	if m.showRead {
-		return m.items
-	}
 	out := make([]notification, 0, len(m.items))
 	for _, n := range m.items {
-		if !n.Read {
+		if m.showRead || !n.Read {
 			out = append(out, n)
 		}
+	}
+	if !m.byTime && m.rank != nil {
+		score := make(map[string]float64, len(out))
+		for _, n := range out {
+			score[n.UUID], _ = m.rank.Score(n)
+		}
+		sort.SliceStable(out, func(i, j int) bool { return score[out[i].UUID] > score[out[j].UUID] })
 	}
 	return out
 }
@@ -288,7 +326,8 @@ func initialModel() model {
 		}
 	}
 
-	return model{items: items, err: err, readSet: readSet, watcher: watcher, lastReload: time.Now()}
+	return model{items: items, err: err, readSet: readSet, watcher: watcher, lastReload: time.Now(),
+		rank: loadRanker(rankPath())}
 }
 
 func (m model) Init() tea.Cmd {
@@ -388,34 +427,45 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tickMsg:
 		m.lastReload = time.Now()
 		return m, tea.Batch(m.reloadCmd(), tickCmd())
+	case statusMsg:
+		m.status = string(msg)
+		return m, nil
 	case tea.KeyMsg:
+		m.status = ""
+		if msg.String() != "D" {
+			m.confirmD = false
+		}
 		switch {
 		case key.Matches(msg, key.NewBinding(key.WithKeys("q", "ctrl+c"))):
 			return m, tea.Quit
 		case key.Matches(msg, key.NewBinding(key.WithKeys("r"))):
 			return m, m.reloadCmd()
-		case key.Matches(msg, key.NewBinding(key.WithKeys("m", "enter"))):
-			if visible := m.visible(); m.cursor < len(visible) {
-				uuid := visible[m.cursor].UUID
-				newRead := !m.readSet[uuid]
-				if newRead {
-					m.readSet[uuid] = true
-				} else {
-					delete(m.readSet, uuid)
-				}
-				for i := range m.items {
-					if m.items[i].UUID == uuid {
-						m.items[i].Read = newRead
-						break
-					}
-				}
-				saveReadSet(m.readSet)
-				if !m.showRead && newRead && m.cursor >= len(m.visible()) && m.cursor > 0 {
-					m.cursor--
-				}
+		case key.Matches(msg, key.NewBinding(key.WithKeys("1", "+", "="))):
+			m.rankSelected(rankHigh)
+			return m, nil
+		case key.Matches(msg, key.NewBinding(key.WithKeys("2"))):
+			m.rankSelected(rankNormal)
+			return m, nil
+		case key.Matches(msg, key.NewBinding(key.WithKeys("3", "-"))):
+			m.rankSelected(rankLow)
+			return m, nil
+		case key.Matches(msg, key.NewBinding(key.WithKeys("D"))):
+			m.dismissLow()
+			return m, nil
+		case key.Matches(msg, key.NewBinding(key.WithKeys("s"))):
+			uuid := ""
+			if n, ok := m.selected(); ok {
+				uuid = n.UUID
+			}
+			m.byTime = !m.byTime
+			m.cursor = resolveCursor(m.visible(), uuid, m.cursor)
+			return m, nil
+		case key.Matches(msg, key.NewBinding(key.WithKeys("e", "enter"))):
+			if n, ok := m.selected(); ok {
+				m.setRead(n.UUID, !m.readSet[n.UUID])
 			}
 			return m, nil
-		case key.Matches(msg, key.NewBinding(key.WithKeys("M"))):
+		case key.Matches(msg, key.NewBinding(key.WithKeys("A"))):
 			for i := range m.items {
 				m.readSet[m.items[i].UUID] = true
 				m.items[i].Read = true
@@ -430,6 +480,16 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.showRead = !m.showRead
 			m.cursor = resolveCursor(m.visible(), selectedUUID, m.cursor)
+			return m, nil
+		case key.Matches(msg, key.NewBinding(key.WithKeys("x"))):
+			if visible := m.visible(); m.cursor < len(visible) {
+				return m, muteSourceCmd(visible[m.cursor])
+			}
+			return m, nil
+		case key.Matches(msg, key.NewBinding(key.WithKeys("X"))):
+			if visible := m.visible(); m.cursor < len(visible) {
+				return m, systemSettingsCmd(visible[m.cursor])
+			}
 			return m, nil
 		case key.Matches(msg, key.NewBinding(key.WithKeys("up", "k"))):
 			if m.cursor > 0 {
@@ -469,6 +529,11 @@ func (m model) View() string {
 	state := "read hidden"
 	if m.showRead {
 		state = "showing all"
+	}
+	if m.byTime {
+		state += ", newest first"
+	} else {
+		state += ", by importance"
 	}
 	header := fmt.Sprintf(" macOS Notifications — %d unread / %d total (%s) ", unreadCount, len(m.items), state)
 	b.WriteString(titleStyle.Render(header))
@@ -522,14 +587,15 @@ func (m model) View() string {
 	for i := start; i < end; i++ {
 		n := visible[i]
 		line := compactLine(n)
+		tag, plainTag, w := m.rankTag(n), m.rankTagPlain(n), leftWidth-4-rankTagWidth
 		if i == cursor {
-			left.WriteString(selectedStyle.Render("▸ " + truncate(line, leftWidth-2)))
+			left.WriteString(selectedStyle.Render("▸ " + plainTag + truncate(line, w+2)))
 		} else {
-			left.WriteString("  ")
+			left.WriteString("  " + tag)
 			if n.Read {
-				left.WriteString(readStyle.Render(truncate(line, leftWidth-4)))
+				left.WriteString(readStyle.Render(truncate(line, w)))
 			} else {
-				left.WriteString(coloredLine(n, leftWidth-4))
+				left.WriteString(coloredLine(n, w))
 			}
 		}
 		if i < end-1 {
@@ -543,6 +609,8 @@ func (m model) View() string {
 		rb.WriteString(sourceStyle.Render(n.App))
 		rb.WriteString("\n")
 		rb.WriteString(dateStyle.Render(n.Date.Local().Format("Mon Jan 02 2006 15:04:05")))
+		rb.WriteString("\n")
+		rb.WriteString(m.rankLine(n))
 		rb.WriteString("\n\n")
 		rb.WriteString(detailStyle.Render(n.Title))
 		rb.WriteString("\n")
@@ -565,7 +633,14 @@ func (m model) View() string {
 
 	b.WriteString(lipgloss.JoinHorizontal(lipgloss.Top, left.String(), rightPanel))
 	b.WriteString("\n\n")
-	b.WriteString(helpStyle.Render("↑/k/wheel up  ↓/j/wheel down  m/enter mark read  M mark all read  a show/hide read  r refresh  q quit"))
+	// A status line replaces (not adds to) the footer so the frame height
+	// never changes; it clears on the next key press.
+	if m.status != "" {
+		b.WriteString(detailStyle.Render(truncate(m.status, max(m.width, 20))))
+	} else {
+		help := "↑/k ↓/j move  1/2/3 rank high/normal/low (3 reads)  D read all low  s sort  e/enter read  A all read  a show read  x/X mute  r refresh  q quit"
+		b.WriteString(helpStyle.Render(truncate(help, max(m.width, 20))))
+	}
 	return b.String()
 }
 

@@ -53,14 +53,36 @@ notif-tui --list   # plain-text dump (tab-separated), for scripting
 | Key | Action |
 |---|---|
 | `↑`/`k` / `↓`/`j` / mouse wheel | Move selection |
-| `enter` / `m` | Toggle read/unread on selected item |
-| `M` | Mark all loaded items read |
+| `e` / `enter` | Toggle read/unread on selected item |
+| `A` | Mark all loaded items read |
 | `a` | Toggle showing read items (hidden by default) |
+| `x` | Mute source: Firefox opens its notification permissions (site copied to clipboard); other apps open their macOS Notifications settings |
+| `X` | Open the app's macOS Notifications settings (e.g. silence all of Firefox) |
+| `1` / `+` | Rank the selected notification high (same key again to undo) |
+| `2` | Rank it normal |
+| `3` / `-` | Rank it low and mark it read |
+| `D` | Mark every low-importance notification read (asks: press `D` again) |
+| `s` | Sort by importance (default) or newest first |
 | `r` | Force refresh |
 | `q` / `ctrl+c` | Quit |
 
 The list also auto-refreshes live (filesystem watch + a periodic fallback
 poll) as new notifications arrive.
+
+## Importance (`1` / `2` / `3`)
+
+Rank notifications high, normal or low and the list learns what matters to
+you; no model, nothing leaves the Mac. A rank counts for three levels: the app, the kind
+(the title's first word, e.g. `⏳` for waiting Claude sessions) and the
+title pattern (its first part, digits as `#`: one chat, one session,
+`file moved`). New notifications are scored from the most specific level
+with ranks (high counts 1, normal 0.5, low 0), and the list sorts by that score (ties newest first).
+
+The first column shows it: `▲`/`■`/`▼` your own rank, a red `●` important, a
+yellow `●` in between, a gray `●` low, blank with nothing to go on. The
+detail panel says what a score was learned from. An app's ranks alone never
+make a notification high or low, since one app (terminal-notifier) can relay
+many unrelated senders. Ranks are kept in `~/.notif-tui/ranks.json`.
 
 ## Notes
 
