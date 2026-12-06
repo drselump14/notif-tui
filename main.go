@@ -440,14 +440,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		case key.Matches(msg, key.NewBinding(key.WithKeys("r"))):
 			return m, m.reloadCmd()
-		case key.Matches(msg, key.NewBinding(key.WithKeys("1", "+", "="))):
-			m.rankSelected(rankHigh)
-			return m, nil
-		case key.Matches(msg, key.NewBinding(key.WithKeys("2"))):
-			m.rankSelected(rankNormal)
-			return m, nil
-		case key.Matches(msg, key.NewBinding(key.WithKeys("3", "-"))):
-			m.rankSelected(rankLow)
+		case key.Matches(msg, key.NewBinding(key.WithKeys("1", "2", "3", "4", "5", "+", "=", "-"))):
+			level := map[string]int{"+": rankCritical, "=": rankCritical, "-": rankNoise}[msg.String()]
+			if level == 0 {
+				level = int(msg.String()[0] - '0')
+			}
+			m.rankSelected(level)
 			return m, nil
 		case key.Matches(msg, key.NewBinding(key.WithKeys("D"))):
 			m.dismissLow()
@@ -638,7 +636,7 @@ func (m model) View() string {
 	if m.status != "" {
 		b.WriteString(detailStyle.Render(truncate(m.status, max(m.width, 20))))
 	} else {
-		help := "↑/k ↓/j move  1/2/3 rank high/normal/low (3 reads)  D read all low  s sort  e/enter read  A all read  a show read  x/X mute  r refresh  q quit"
+		help := "↑/k ↓/j move  1-5 rank critical…noise (4/5 read)  D read all low  s sort  e/enter read  A all read  a show read  x/X mute  r refresh  q quit"
 		b.WriteString(helpStyle.Render(truncate(help, max(m.width, 20))))
 	}
 	return b.String()

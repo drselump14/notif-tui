@@ -1,12 +1,13 @@
 package main
 
-// Importance, learned from your ranks: 1 high, 2 normal, 3 low. A rank
+// Importance, learned from your ranks: 1 critical, 2 high, 3 normal,
+// 4 low, 5 noise. A rank
 // counts for three levels of a notification, from general to specific:
 // its app, its kind (the title's first word: "⏳", "code", "file") and
 // its title pattern (the title's first part, digits as #: one chat, one
 // Claude session, "file moved"). A notification's score starts at 0.5
-// and each level with ranks pulls it toward that level's average (high 1,
-// normal 0.5, low 0), so the most specific evidence wins while one rank
+// and each level with ranks pulls it toward that level's average
+// (critical 1, high 0.75, normal 0.5, low 0.25, noise 0), so the most specific evidence wins while one rank
 // never decides alone.
 
 import (
@@ -19,13 +20,8 @@ import (
 	"time"
 )
 
-// Score bands.
-const (
-	scoreHigh = 0.7
-	scoreLow  = 0.3
-	// smooth is how many votes a level needs to outweigh the level above.
-	smooth = 2.0
-)
+// smooth is how many ranks a level needs to outweigh the level above.
+const smooth = 2.0
 
 var digits = regexp.MustCompile(`\d+`)
 
@@ -62,36 +58,61 @@ func (f features) keys() []string {
 	return append(ks, "title\x00"+f.App+"\x00"+f.Title)
 }
 
-// Rank levels, numbered like priorities (the keys 1, 2, 3).
+// Rank levels, numbered like priorities (the keys 1-5).
 const (
-	rankHigh   = 1
-	rankNormal = 2
-	rankLow    = 3
+	rankCritical = 1
+	rankHigh     = 2
+	rankNormal   = 3
+	rankLow      = 4
+	rankNoise    = 5
+	numRanks     = 5
 )
 
-// rankValue is what a level counts as in a score.
-func rankValue(level int) float64 {
-	switch level {
-	case rankHigh:
-		return 1
-	case rankNormal:
-		return 0.5
-	}
-	return 0
+var rankNames = [numRanks + 1]string{"", "critical", "high", "normal", "low", "noise"}
+
+// rankValue is what a level counts as in a score: critical 1 down to
+// noise 0, in even steps.
+func rankValue(level int) float64 { return float64(numRanks-level) / (numRanks - 1) }
+
+// bandOf is the level a score is closest to.
+func bandOf(p float64) int {
+	return min(max(1+int((1-p)*(numRanks-1)+0.5), 1), numRanks)
 }
 
 type vote struct {
 	features
-	Level int   `json:"level"` // rankHigh, rankNormal or rankLow
+	Level int   `json:"level"` // rankCritical .. rankNoise
+	Scale int   `json:"scale,omitempty"`
 	At    int64 `json:"at"`
 }
 
 // tally counts the ranks given at one key, by level.
-type tally struct{ high, normal, low int }
+type tally [numRanks + 1]int
 
-func (t *tally) n() int { return t.high + t.normal + t.low }
+func (t *tally) n() (n int) {
+	for _, c := range t[1:] {
+		n += c
+	}
+	return n
+}
 
-func (t *tally) sum() float64 { return float64(t.high) + 0.5*float64(t.normal) }
+func (t *tally) sum() (s float64) {
+	for l, c := range t {
+		if l > 0 {
+			s += float64(c) * rankValue(l)
+		}
+	}
+	return s
+}
+
+// avgLevel is the mean level ranked (1 critical .. 5 noise).
+func (t *tally) avgLevel() float64 {
+	s := 0
+	for l, c := range t {
+		s += l * c
+	}
+	return float64(s) / float64(t.n())
+}
 
 // ranker keeps the votes by notification UUID in ~/.notif-tui/ranks.json
 // and the counts per key they add up to.
@@ -114,6 +135,12 @@ func loadRanker(path string) *ranker {
 	if b, err := os.ReadFile(path); err == nil {
 		_ = json.Unmarshal(b, &r.votes)
 	}
+	for id, v := range r.votes { // ranks from the 3-level scale (1/2/3)
+		if v.Scale == 0 {
+			v.Level, v.Scale = []int{0, rankCritical, rankNormal, rankNoise}[min(max(v.Level, 1), 3)], numRanks
+			r.votes[id] = v
+		}
+	}
 	r.recount()
 	return r
 }
@@ -127,14 +154,7 @@ func (r *ranker) recount() {
 				t = &tally{}
 				r.counts[k] = t
 			}
-			switch v.Level {
-			case rankHigh:
-				t.high++
-			case rankNormal:
-				t.normal++
-			default:
-				t.low++
-			}
+			t[min(max(v.Level, 1), numRanks)]++
 		}
 	}
 }
@@ -144,7 +164,7 @@ func (r *ranker) Rank(n notification, level int) {
 	if old, ok := r.votes[n.UUID]; ok && old.Level == level {
 		delete(r.votes, n.UUID)
 	} else {
-		r.votes[n.UUID] = vote{features: featuresOf(n), Level: level, At: time.Now().Unix()}
+		r.votes[n.UUID] = vote{features: featuresOf(n), Level: level, Scale: numRanks, At: time.Now().Unix()}
 	}
 	r.recount()
 	r.save()
@@ -180,10 +200,11 @@ func (r *ranker) Score(n notification) (float64, int) {
 			specific = specific || i > 0
 		}
 	}
-	// An app's ranks alone sort but never make a notification high or
-	// low: one app (terminal-notifier) can carry many unrelated senders.
+	// An app's ranks alone sort but never move a notification out of
+	// normal: one app (terminal-notifier) relays many unrelated senders.
 	if !specific {
-		p = min(max(p, scoreLow+0.01), scoreHigh-0.01)
+		half := 0.5 / (numRanks - 1) * 0.99
+		p = min(max(p, 0.5-half), 0.5+half)
 	}
 	return p, ev
 }
@@ -199,7 +220,7 @@ func (r *ranker) Explain(n notification) string {
 	var parts []string
 	for i, k := range f.keys() {
 		if t := r.counts[k]; t != nil {
-			parts = append(parts, fmt.Sprintf("%s %d▲ %d■ %d▼", names[i], t.high, t.normal, t.low))
+			parts = append(parts, fmt.Sprintf("%s ranked %d× avg %.1f", names[i], t.n(), t.avgLevel()))
 		}
 	}
 	return strings.Join(parts, " · ")

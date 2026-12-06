@@ -6,36 +6,31 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
-var (
-	highStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("#F7768E")).Bold(true)
-	midStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("#FFD080"))
-	lowStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("240"))
-)
+// rankStyles color each level, critical to noise.
+var rankStyles = [numRanks + 1]lipgloss.Style{
+	lipgloss.NewStyle(),
+	lipgloss.NewStyle().Foreground(lipgloss.Color("#F7768E")).Bold(true), // critical: red
+	lipgloss.NewStyle().Foreground(lipgloss.Color("#FF9E64")).Bold(true), // high: orange
+	lipgloss.NewStyle().Foreground(lipgloss.Color("#FFD080")),            // normal: yellow
+	lipgloss.NewStyle().Foreground(lipgloss.Color("#6D7891")),            // low: slate
+	lipgloss.NewStyle().Foreground(lipgloss.Color("240")),                // noise: dark gray
+}
 
 // rankTagWidth is the list column for importance ("● ").
 const rankTagWidth = 2
 
-// rankGlyph is n's importance mark: ▲/■/▼ for your own rank, ● for a
-// score learned from others, blank when there is nothing to go on.
+// rankGlyph is n's importance mark: the digit of your own rank, ● in the
+// color of the level a learned score is closest to, blank with nothing
+// to go on.
 func (m *model) rankGlyph(n notification) (string, lipgloss.Style) {
-	switch m.rank.MyRank(n) {
-	case rankHigh:
-		return "▲", highStyle
-	case rankNormal:
-		return "■", midStyle
-	case rankLow:
-		return "▼", lowStyle
+	if l := m.rank.MyRank(n); l != 0 {
+		return fmt.Sprint(l), rankStyles[l]
 	}
 	p, ev := m.rank.Score(n)
-	switch {
-	case ev == 0:
-		return " ", lowStyle
-	case p >= scoreHigh:
-		return "●", highStyle
-	case p <= scoreLow:
-		return "●", lowStyle
+	if ev == 0 {
+		return " ", rankStyles[rankNormal]
 	}
-	return "●", midStyle
+	return "●", rankStyles[bandOf(p)]
 }
 
 func (m *model) rankTag(n notification) string {
@@ -52,46 +47,47 @@ func (m *model) rankTagPlain(n notification) string {
 func (m *model) rankLine(n notification) string {
 	p, ev := m.rank.Score(n)
 	if ev == 0 {
-		return dimStyle.Render("importance: not ranked yet (1 high, 2 normal, 3 low)")
+		return dimStyle.Render("importance: not ranked yet (1 critical … 5 noise)")
 	}
-	g, st := m.rankGlyph(n)
-	s := st.Render(fmt.Sprintf("%s importance %.0f%%", g, p*100))
-	if m.rank.MyRank(n) != 0 {
-		return s + dimStyle.Render(" · your rank (same key again to undo)")
+	b := bandOf(p)
+	if l := m.rank.MyRank(n); l != 0 {
+		return rankStyles[l].Render(fmt.Sprintf("%d %s", l, rankNames[l])) +
+			dimStyle.Render(" · your rank (same key again to undo)")
 	}
-	return s + dimStyle.Render(" · from "+m.rank.Explain(n))
+	return rankStyles[b].Render(fmt.Sprintf("● %s (%.0f%%)", rankNames[b], p*100)) +
+		dimStyle.Render(" · from "+m.rank.Explain(n))
 }
 
-// rankSelected ranks the selected notification; low also marks it read,
-// so 3 clears the list as it teaches.
+// rankSelected ranks the selected notification; low and noise also mark
+// it read, so 4/5 clear the list as they teach.
 func (m *model) rankSelected(level int) {
 	n, ok := m.selected()
 	if !ok {
 		return
 	}
 	m.rank.Rank(n, level)
-	if m.rank.MyRank(n) == rankLow {
+	if m.rank.MyRank(n) >= rankLow {
 		m.setRead(n.UUID, true)
 	}
 	m.cursor = resolveCursor(m.visible(), n.UUID, m.cursor)
 }
 
-// dismissLow marks read every unread notification scored low; the first
-// D asks, the second does it.
+// dismissLow marks read every unread notification scored low or noise;
+// the first D asks, the second does it.
 func (m *model) dismissLow() {
 	var ids []string
 	for _, n := range m.items {
-		if p, ev := m.rank.Score(n); !n.Read && ev > 0 && p <= scoreLow {
+		if p, ev := m.rank.Score(n); !n.Read && ev > 0 && bandOf(p) >= rankLow {
 			ids = append(ids, n.UUID)
 		}
 	}
 	if len(ids) == 0 {
-		m.status = "nothing scored low yet: rank noise 3 first"
+		m.status = "nothing scored low yet: rank noise 4 or 5 first"
 		return
 	}
 	if !m.confirmD {
 		m.confirmD = true
-		m.status = fmt.Sprintf("D again: mark %d low-importance notifications read", len(ids))
+		m.status = fmt.Sprintf("D again: mark %d low/noise notifications read", len(ids))
 		return
 	}
 	m.confirmD = false
@@ -99,5 +95,5 @@ func (m *model) dismissLow() {
 		m.setRead(id, true)
 	}
 	m.cursor = 0
-	m.status = fmt.Sprintf("marked %d low-importance notifications read", len(ids))
+	m.status = fmt.Sprintf("marked %d low/noise notifications read", len(ids))
 }
