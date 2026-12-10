@@ -290,7 +290,8 @@ func (m *model) setRead(uuid string, read bool) {
 
 // visible returns the items actually navigable/shown: everything when
 // showRead is on, otherwise unread-only (the default).
-// Unless byTime, the most important come first (ties stay newest first).
+// Unless byTime, the most important come first, faded by age so stale
+// notifications sink (ties stay newest first).
 func (m model) visible() []notification {
 	out := make([]notification, 0, len(m.items))
 	for _, n := range m.items {
@@ -300,8 +301,9 @@ func (m model) visible() []notification {
 	}
 	if !m.byTime && m.rank != nil {
 		score := make(map[string]float64, len(out))
+		now := time.Now()
 		for _, n := range out {
-			score[n.UUID], _ = m.rank.Score(n)
+			score[n.UUID] = m.rank.SortKey(n, now)
 		}
 		sort.SliceStable(out, func(i, j int) bool { return score[out[i].UUID] > score[out[j].UUID] })
 	}

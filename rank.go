@@ -13,6 +13,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -207,6 +208,19 @@ func (r *ranker) Score(n notification) (float64, int) {
 		p = min(max(p, 0.5-half), 0.5+half)
 	}
 	return p, ev
+}
+
+// sortHalfLife is how long it takes a notification's weight in the
+// importance order to halve, so stale items sink below fresh ones.
+const sortHalfLife = 24 * time.Hour
+
+// SortKey is n's importance faded by its age at now: it orders the list,
+// while Score alone still sets the displayed level. Future-dated
+// notifications (calendar invites) count as brand new.
+func (r *ranker) SortKey(n notification, now time.Time) float64 {
+	p, _ := r.Score(n)
+	age := max(now.Sub(n.Date), 0)
+	return p * math.Exp2(-float64(age)/float64(sortHalfLife))
 }
 
 // Explain says what n's score was learned from, for the detail panel.

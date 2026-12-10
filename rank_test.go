@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"testing"
+	"time"
 )
 
 func TestFeatures(t *testing.T) {
@@ -87,5 +88,20 @@ func TestMigrate3Level(t *testing.T) {
 	r.save()
 	if r2 := loadRanker(path); r2.votes["c"].Level != rankNoise { // not migrated twice
 		t.Errorf("re-migrated: %+v", r2.votes["c"])
+	}
+}
+
+func TestSortKeyFadesWithAge(t *testing.T) {
+	r := loadRanker(t.TempDir() + "/r.json")
+	now := time.Date(2026, 12, 10, 10, 0, 0, 0, time.Local)
+	old := notification{UUID: "old", App: "yabai", Title: "yabai", Date: now.Add(-72 * time.Hour)}
+	fresh := notification{UUID: "new", App: "firefox", Title: "Pipeline running", Date: now.Add(-time.Hour)}
+	r.Rank(old, rankHigh)
+	if r.SortKey(old, now) >= r.SortKey(fresh, now) {
+		t.Errorf("3-day-old high (%.3f) should sort below 1h-old normal (%.3f)", r.SortKey(old, now), r.SortKey(fresh, now))
+	}
+	future := notification{UUID: "cal", App: "ical", Title: "MTG", Date: now.Add(3 * time.Hour)}
+	if p, _ := r.Score(future); r.SortKey(future, now) != p {
+		t.Errorf("future-dated item should not be boosted or faded")
 	}
 }
