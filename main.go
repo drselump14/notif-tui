@@ -413,6 +413,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.items = msg.items
 		m.err = msg.err
+		if m.cursor == 0 {
+			// Sitting on the top row means "watching the newest": stay on top
+			// so new arrivals get selected instead of pushing the cursor down.
+			return m, nil
+		}
 		m.cursor = resolveCursor(m.visible(), selectedUUID, m.cursor)
 		return m, nil
 	case watchMsg:
@@ -451,12 +456,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.dismissLow()
 			return m, nil
 		case key.Matches(msg, key.NewBinding(key.WithKeys("s"))):
-			uuid := ""
-			if n, ok := m.selected(); ok {
-				uuid = n.UUID
-			}
+			// A new order is a new list: start at its top rather than chasing
+			// the old selection to wherever it landed (often off the bottom).
 			m.byTime = !m.byTime
-			m.cursor = resolveCursor(m.visible(), uuid, m.cursor)
+			m.cursor = 0
 			return m, nil
 		case key.Matches(msg, key.NewBinding(key.WithKeys("e", "enter"))):
 			if n, ok := m.selected(); ok {
